@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Local WASM RAG</title>
+    <style>
+        body { background: #111; color: #0f0; font-family: monospace; padding: 20px; }
+        input, button { padding: 10px; margin: 5px 0; width: 400px; display: block; }
+        
+        /* The 60fps Eye Visual */
+        #spinner { 
+            width: 50px; 
+            height: 50px; 
+            background: #0f0; 
+            margin: 20px 0; 
+            /* Added 3D perspective tumbling */
+            animation: spin 2s linear infinite;
+            transform-style: preserve-3d;
+        }
+        @keyframes spin { 
+            100% { transform: rotateX(360deg) rotateY(360deg); } 
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    </script>
+</head>
+<body>
+    <h3>Local RAG (PDF to WASM)</h3>
+    
+    <div id="spinner"></div>
+
+    <input type="file" id="pdfUpload" accept="application/pdf" disabled>
+    <input type="text" id="queryInput" placeholder="Ask a question about the PDF..." disabled>
+    <button id="askBtn" disabled>Search Context</button>
+    
+    <pre id="output">Initializing Database Engine...</pre>
+
+    <script type="module">
+        import { LocalVectorDB } from './local-vector-db.js';
+        
+        const output = document.getElementById('output');
+        const db = new LocalVectorDB(); 
+        await db.init();
+
+        output.innerText = "Engine Ready. Upload a PDF.";
+        
+        document.querySelectorAll('input, button').forEach(el => el.disabled = false);
+
+        // PDF Upload & Ingestion
+        document.getElementById('pdfUpload').onchange = async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            output.innerText = "Parsing PDF...";
+            const buffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+            let fullText = "";
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const content = await page.getTextContent();
+                fullText += content.items.map(s => s.str).join(" ");
+            }
+            
+            // Chunk text by sentences
+            const chunks = fullText.match(/[^.!?]+[.!?]+/g) || [fullText];
+            output.innerText = `Extracting embeddings for ${chunks.length} chunks...`;
+            
+            for (const chunk of chunks) {
+                if (chunk.trim().length > 10) await db.insert(chunk.trim());
+            }
+            output.innerText = `Ingested ${chunks.length} segments into WASM DB. Ready for queries.`;
+        };
+
+        // Search Logic
+        document.getElementById('askBtn').onclick = async () => {
+            const query = document.getElementById('queryInput').value;
+            if (!query) return;
+            
+            const t0 = performance.now();
+            const result = await db.search(query);
+            const t1 = performance.now();
+            
+            if (result) {
+                output.innerText = `Query: "${query}"\n`;
+                output.innerText += `Extracted Context: "${result.text}"\n`;
+                output.innerText += `Query Time: ${(t1 - t0).toFixed(2)} ms (Hamming: ${result.distance})`;
+            } else {
+                output.innerText = "No context found. Please upload a PDF first.";
+            }
+        };
+    </script>
+</body>
+</html>
